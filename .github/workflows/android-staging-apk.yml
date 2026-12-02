@@ -8,9 +8,9 @@ permissions:
 
 jobs:
   android:
-    if: github.event.repository.private && github.ref_name == github.event.repository.default_branch
+    if: github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     environment: android-staging
     defaults:
       run:
@@ -86,7 +86,13 @@ jobs:
           library_versions=node_modules/react-native/gradle/libs.versions.toml
           compile_sdk=$(sed -nE 's/^compileSdk = "([0-9]+)"$/\1/p' "$library_versions")
           ndk_version=$(sed -nE 's/^ndkVersion = "([0-9.]+)"$/\1/p' "$library_versions")
-          test -n "$compile_sdk" && test -n "$ndk_version"
+          min_sdk=$(sed -nE 's/^minSdk = "([0-9]+)"$/\1/p' "$library_versions")
+          target_sdk=$(sed -nE 's/^targetSdk = "([0-9]+)"$/\1/p' "$library_versions")
+          build_tools=$(sed -nE 's/^buildTools = "([0-9.]+)"$/\1/p' "$library_versions")
+          : "${compile_sdk:?Missing compile SDK}" "${ndk_version:?Missing NDK version}"
+          : "${min_sdk:?Missing min SDK}" "${target_sdk:?Missing target SDK}"
+          [[ "$build_tools" == "$ANDROID_BUILD_TOOLS" ]] || { echo 'Review the Android build-tools version for this Expo upgrade'; exit 1; }
+          printf 'EXPECTED_MIN_SDK=%s\nEXPECTED_TARGET_SDK=%s\n' "$min_sdk" "$target_sdk" >> "$GITHUB_ENV"
           sdkmanager --install "platforms;android-$compile_sdk" "build-tools;$ANDROID_BUILD_TOOLS" "ndk;$ndk_version"
           env -u EXPO_PLATFORM npx --no-install expo prebuild --clean --platform android --no-install
           # Expo's generated release variant may use the debug key. Disable all
@@ -147,9 +153,47 @@ jobs:
           } | tee "$output/build.txt"
           grep -F "package: name='$BILT_ANDROID_PACKAGE' versionCode='$GITHUB_RUN_NUMBER' versionName='$BILT_APP_VERSION'" "$output/build.txt"
           ! grep -q '^application-debuggable' "$temp/badging.txt" || { echo 'APK must not be debuggable'; exit 1; }
-          min_sdk=$(sed -n "s/^sdkVersion:'\([0-9]*\)'$/\1/p" "$output/build.txt")
-          [[ "$min_sdk" =~ ^[0-9]+$ && "$min_sdk" -le 34 ]]
+          grep -Fx "sdkVersion:'$EXPECTED_MIN_SDK'" "$output/build.txt"
+          grep -Fx "targetSdkVersion:'$EXPECTED_TARGET_SDK'" "$output/build.txt"
+          [[ "$EXPECTED_MIN_SDK" -le 34 ]]
           (cd "$output" && sha256sum himilo-hospital-staging.apk > SHA256SUMS)
+
+      - name: Install and launch the signed APK on Android 14
+        timeout-minutes: 25
+        run: |
+          image='system-images;android-34;google_apis;x86_64'
+          test -c /dev/kvm || { echo 'Android emulator requires KVM on this runner'; exit 1; }
+          sudo chmod a+rw /dev/kvm
+          sdkmanager --install 'platform-tools' 'emulator' "$image"
+          printf 'no\n' | avdmanager create avd --force --name himilo-api34 --package "$image"
+          "$ANDROID_HOME/emulator/emulator" -avd himilo-api34 -port 5554 -no-window \
+            -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          adb=("$ANDROID_HOME/platform-tools/adb" -s emulator-5554)
+          booted=''
+          for attempt in {1..60}; do
+            kill -0 "$emulator_pid" 2>/dev/null || { cat "$RUNNER_TEMP/emulator.log"; exit 1; }
+            booted=$(timeout 5 "${adb[@]}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+            [[ "$booted" == 1 ]] && break
+            sleep 5
+          done
+          [[ "$booted" == 1 ]] || { cat "$RUNNER_TEMP/emulator.log"; exit 1; }
+          [[ $("${adb[@]}" shell getprop ro.build.version.sdk | tr -d '\r') == 34 ]]
+          "${adb[@]}" shell input keyevent KEYCODE_WAKEUP
+          "${adb[@]}" shell wm dismiss-keyguard
+          output="$RUNNER_TEMP/himilo-apk"
+          "${adb[@]}" install "$output/himilo-hospital-staging.apk"
+          "${adb[@]}" shell am start -W -a android.intent.action.MAIN \
+            -c android.intent.category.LAUNCHER -p "$BILT_ANDROID_PACKAGE" | tr -d '\r' | tee "$output/launch.txt"
+          grep -Fx 'Status: ok' "$output/launch.txt"
+          initial_pid=$("${adb[@]}" shell pidof "$BILT_ANDROID_PACKAGE" | tr -d '\r')
+          [[ -n "$initial_pid" ]]
+          sleep 10
+          [[ $("${adb[@]}" shell pidof "$BILT_ANDROID_PACKAGE" | tr -d '\r') == "$initial_pid" ]]
+          activity_state=$("${adb[@]}" shell dumpsys activity activities)
+          grep -E 'topResumedActivity|mResumedActivity' <<< "$activity_state" | grep -F "$BILT_ANDROID_PACKAGE/"
+          printf 'Android 14 emulator: signed APK installed and launcher activity stayed in the foreground.\n' | tee -a "$output/launch.txt"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
