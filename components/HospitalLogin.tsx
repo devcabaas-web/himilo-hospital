@@ -180,6 +180,9 @@ export function HospitalLogin() {
                   onChangeText={setCode}
                   secureTextEntry
                   autoCapitalize="none"
+                  autoCorrect={false}
+                  autoComplete="off"
+                  importantForAutofill="no"
                   maxLength={256}
                 />
               )}
