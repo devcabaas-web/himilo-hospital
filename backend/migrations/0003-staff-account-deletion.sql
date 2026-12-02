@@ -1,0 +1,1 @@
+alter table staff add column account_deletion_started_at timestamptz, add constraint staff_deleted_account_is_anonymous check (account_deletion_started_at is null or (role <> 'super_admin' and not active and full_name = 'Deleted staff member' and email = (id::text || '@deleted.invalid') and cardinality(blocked_permissions) = 0));
