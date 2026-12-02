@@ -191,7 +191,7 @@ apply the same fixes.
 
 ## HIMILO HOSPITAL: source and deployment export
 
-**Status: not a complete export.** This is the retrieval and verification runbook. The repository does not contain the deployed backend source, ordered SQL migration history, an authoritative schema dump, managed Auth configuration, or Android signing material. No production data is needed to verify this source handoff. Keep backend source in a private repository and credentials outside Git.
+**Status: source handoff prepared; export not yet complete.** This workspace contains the Expo client, Android configuration, assets, locked dependencies, all three currently deployed server function sources, and a reconstructed public SQL schema. GitHub sync and staging restore have not been verified. The original migration history, an authoritative platform schema dump, and the full managed Auth configuration are still missing. Keep the GitHub repository private and credentials and Android signing keys outside Git. No patient data or production accounts are part of this source handoff.
 
 ### 1. Export and pin the GitHub repository
 
@@ -214,21 +214,21 @@ The local commit hash must match the hash printed for the synced remote branch. 
 
 ### 2. Retrieve deployed server source
 
-In Bilt open **Database → Automations**, then **Source** on each entry. Copy the actual deployed source to `backend/functions/<name>/index.ts` in your private handoff. Record its version, deployment timestamp, and **Sign-in required** setting alongside it. Do not change any toggle or redeploy to export. See [Automations](https://bilt.me/docs/features/backend/functions#what-you-see).
+The copies in `backend/functions/<name>/index.ts.txt` are Deno TypeScript, kept as text so the Expo compiler and formatter leave them alone. To deploy one to staging, copy its contents as `index.ts` and use the JWT setting below. In Bilt open **Database → Automations → Source** to compare the copies with the deployed originals. Do not change any production toggle or redeploy to export. See [Automations](https://bilt.me/docs/features/backend/functions#what-you-see).
 
-Verified inventory on 2026-12-02:
+Verified inventory on 2026-12-02 (timestamps UTC):
 
-| Automation | Deployed version | Platform JWT check | Purpose |
-| --- | --- | --- | --- |
-| `himilo` | 2 | Off | First-time setup and audited hospital API. Authenticates protected requests and enforces roles in code. |
-| `himilo-setup-readiness` | 2 | On | Current deployed source returns HTTP 404; preserve it as deployed, not an older version. |
-| `hospital-delete-account` | 1 | Off | Validates identity and session in code, preserves hospital references, and protects the Super Admin. |
+| Automation                | Deployed version | Deployed at                   | Platform JWT check | Purpose                                                                                                 |
+| ------------------------- | ---------------- | ----------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------- |
+| `himilo`                  | 2                | `2026-12-02T12:51:31.336319Z` | Off                | First-time setup and audited hospital API. Authenticates protected requests and enforces roles in code. |
+| `himilo-setup-readiness`  | 2                | `2026-12-02T12:58:05.434580Z` | On                 | Current deployed source returns HTTP 404; preserve it as deployed, not an older version.                |
+| `hospital-delete-account` | 1                | `2026-12-02T13:34:01.594065Z` | Off                | Validates identity and session in code, preserves hospital references, and protects the Super Admin.    |
 
 The two working API functions pin `npm:@supabase/supabase-js@2.110.0`. Compare the saved files against the three **Source** views and record file hashes. Platform JWT settings are separate from TypeScript; both must be captured. Save only the names of required platform or project variables. The client reads `EXPO_PUBLIC_BILT_URL` and `EXPO_PUBLIC_BILT_ANON_KEY`; functions use `EXPO_PUBLIC_BILT_URL`, the injected `BILT_SERVICE_KEY`, and, for gateway setup, `HIMILO_SETUP_CODE`. Never copy production service credentials or the setup code into the repository, client build, or chat.
 
 ### 3. Retrieve migration history and the current PostgreSQL schema separately
 
-`lib/database.types.ts` is a generated type reference, not SQL or migration history. There is no migration directory in the current repository. The standard `supabase_migrations.schema_migrations` relation is absent. The [Bilt database guide](https://bilt.me/docs/features/backend/database#run-sql-directly) documents a SQL editor, but not a self-service download of the historical migration ledger or a PostgreSQL connection string for a Bilt-managed project.
+[`backend/schema/public-baseline.sql`](backend/schema/public-baseline.sql) reconstructs the public schema from read-only PostgreSQL catalog queries, including the 11 tables, foreign keys, identity sequences, indexes, constraints, RLS settings, and three SQL routines. The source was PostgreSQL 18.7 with `btree_gist` 1.8 in `extensions`. The baseline contains no data, does not provision the managed Auth service or its schemas, and has not been restored. `lib/database.types.ts` is a generated type reference, not SQL or migration history. The standard `supabase_migrations.schema_migrations` relation is absent. The [Bilt database guide](https://bilt.me/docs/features/backend/database#run-sql-directly) documents a SQL editor, but not a self-service download of the historical migration ledger or a PostgreSQL connection string for a Bilt-managed project.
 
 Use the message bubble in the bottom right of the Bilt project to request a **read-only, project-specific export**. Ask for:
 
@@ -272,6 +272,6 @@ Verified comparison points:
 ### 5. Verify before declaring the handoff complete
 
 1. Pin the Git commit and all function revisions; save the schema and migration export timestamps and record hashes for the artifacts. Ensure the exported bundle has no credentials, tokens, keystores, Auth records, or patient data.
-2. In a separate staging environment, provision compatible Auth and database roles before restoring project SQL. Apply the original migrations in order, if recovered, and compare a fresh schema-only export with the production schema snapshot. If using a baseline instead, label it as such and separately provision any non-sensitive initialization data required on a clean installation. Deploy the three function versions with the captured access settings and configure staging-only secrets. Point the staging app at staging, not production.
+2. In a separate staging environment, provision compatible Auth and database roles before restoring project SQL. Apply the original migrations in order, if recovered, and compare a fresh schema-only export with the production schema snapshot. If using the baseline instead, confirm the staging database is empty of hospital objects and run `psql "$STAGING_DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/schema/public-baseline.sql` from a trusted workstation. For fresh setup only, add the required empty setup row in that same staging database with `INSERT INTO public.hospital_setup (singleton) VALUES (true);`. It is a staging bootstrap step, not recovered migration history. Deploy the three function versions with the captured access settings and configure staging-only secrets. Point the staging app at staging, not production.
 3. Test signed and signed-out access, role restrictions and RLS, sign-in, session persistence and logout, Super Admin protection, dashboard, patients, appointments, patient records, and staff access with synthetic staging accounts and records. Include disposable-account deletion and confirm audit behavior. For Android, verify the signed APK certificate, install it on Android 14, and repeat smoke tests outside Expo Go. Record the outcome; none of these staging checks were performed by the export inventory.
 4. Keep migration recovery, the verified schema dump, complete Auth/deployment settings, and staging restore/release results marked pending until the artifacts and evidence exist. Rebuilding an Android client against the current Bilt backend is not the same as being able to redeploy the backend from scratch.

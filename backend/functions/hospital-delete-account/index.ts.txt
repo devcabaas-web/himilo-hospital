@@ -1,0 +1,63 @@
+import { createClient } from 'npm:@supabase/supabase-js@2.110.0';
+
+const admin = createClient(Deno.env.get('EXPO_PUBLIC_BILT_URL')!, Deno.env.get('BILT_SERVICE_KEY')!, {
+  auth: { persistSession: false, autoRefreshToken: false },
+});
+const headers = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Cache-Control': 'no-store',
+};
+const failure = (error: string, status: number) => Response.json({ error }, { status, headers });
+
+Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') return new Response(null, { headers });
+  if (req.method !== 'POST') return failure('invalid', 405);
+  try {
+    const token = req.headers.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
+    if (!token) return failure('session', 401);
+    const { data, error } = await admin.auth.getUser(token);
+    const user = data.user;
+    if (error && (!error.status || error.status >= 500)) return failure('unavailable', 503);
+    if (error || !user || user.is_anonymous) return failure('session', 401);
+    let sessionId: string;
+    try {
+      const claim = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).session_id;
+      if (typeof claim !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(claim)) return failure('session', 401);
+      sessionId = claim;
+    } catch {
+      return failure('session', 401);
+    }
+    const session = await admin.rpc('hospital_session_valid', { sid: sessionId, uid: user.id });
+    if (session.error) return failure('unavailable', 503);
+    if (session.data !== true) return failure('session', 401);
+    let confirmation: unknown;
+    try { confirmation = await req.json(); } catch { return failure('invalid', 400); }
+    if (!confirmation || typeof confirmation !== 'object' || !('confirm' in confirmation) || confirmation.confirm !== true) return failure('invalid', 400);
+
+    const staff = await admin.from('staff').select('role,account_deletion_started_at').eq('id', user.id).maybeSingle();
+    if (staff.error) return failure('unavailable', 503);
+    if (!staff.data) return failure('staff_only', 403);
+    if (staff.data.role === 'super_admin') return failure('delete_protected', 403);
+
+    if (!staff.data.account_deletion_started_at) {
+      // Remove staff profile identifiers, but keep the non-sign-in reference used in hospital history.
+      const scrub = await admin.from('staff').update({
+        full_name: 'Deleted staff member',
+        email: `${user.id}@deleted.invalid`,
+        active: false,
+        blocked_permissions: [],
+        account_deletion_started_at: new Date().toISOString(),
+      }).eq('id', user.id).neq('role', 'super_admin').is('account_deletion_started_at', null).select('id').maybeSingle();
+      if (scrub.error || !scrub.data) return failure('unavailable', 503);
+    }
+
+    // Auth's irreversible soft deletion clears credentials and revokes sessions while preserving foreign keys.
+    const deleted = await admin.auth.admin.deleteUser(user.id, true);
+    if (deleted.error) return failure('delete_retry', 503);
+    return Response.json({ ok: true }, { headers });
+  } catch {
+    return failure('unavailable', 503);
+  }
+});

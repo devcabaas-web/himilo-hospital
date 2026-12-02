@@ -1,0 +1,162 @@
+import { createClient } from 'npm:@supabase/supabase-js@2.110.0';
+const cors={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'authorization, apikey, content-type, x-client-info','Access-Control-Allow-Methods':'POST, OPTIONS','Cache-Control':'no-store'};
+const url=Deno.env.get('EXPO_PUBLIC_BILT_URL')!;
+const admin=createClient(url,Deno.env.get('BILT_SERVICE_KEY')!,{auth:{persistSession:false,autoRefreshToken:false}});
+const db=admin;
+class Failure extends Error { constructor(public status:number,public key:string){super(key);} }
+const fail=(s:number,k:string):never=>{throw new Failure(s,k);};
+const permissions:Record<string,string[]>={super_admin:['staff','patients.read','patients.write','patients.assign','appointments.read','appointments.write','finance','operations'],administrator:['patients.read','patients.write','patients.assign','appointments.read','appointments.write','operations','finance'],doctor:['patients.read','appointments.read','records.read','records.write'],nurse:['patients.read','appointments.read','records.read','records.write'],receptionist:['patients.read','patients.write','appointments.read','appointments.write'],pharmacist:[],laboratory:[],accountant:['finance']};
+const uuid=(v:unknown)=>{if(typeof v!=='string'||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(v))return fail(400,'invalid');return v;};
+const str=(v:unknown,min:number,max:number)=>{if(typeof v!=='string'||v.trim().length<min||v.trim().length>max)return fail(400,'invalid');return v.trim();};
+const optId=(v:unknown)=>v==null||v===''?null:uuid(v);
+function take<T>(r:{data:T;error:{code?:string}|null}):T {if(r.error){if(r.error.code==='23505')fail(409,'duplicate');if(r.error.code==='23P01')fail(409,'conflict');if(['23503','23514','22P02','22008','22007'].includes(r.error.code??''))fail(400,'invalid');fail(503,'unavailable');}return r.data;}
+function credentials(b:Record<string,unknown>){const email=str(b.email,5,254).toLowerCase();if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))fail(400,'invalid');const password=b.password;if(typeof password!=='string'||password.length<12||password.length>72||new TextEncoder().encode(password).length>72)return fail(400,'password');return {email,password,full_name:str(b.full_name,2,120)};}
+const usableSetupSecret=(value: string|undefined):value is string=>typeof value==='string'&&value.trim().length>=32&&value.length<=256&&!/[\r\n]/.test(value);
+async function constantEqual(a:string,b:string){const enc=new TextEncoder();const x=new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(JSON.stringify(a))));const y=new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(JSON.stringify(b))));let d=0;for(let i=0;i<x.length;i++)d|=x[i]^y[i];return d===0;}
+const respond=(data:unknown,status=200)=>Response.json(data,{status,headers:cors});
+function bounds(){const shifted=new Date(Date.now()+3*3600000);shifted.setUTCHours(0,0,0,0);const start=shifted.getTime()-3*3600000;return {start:new Date(start).toISOString(),end:new Date(start+86400000).toISOString()};}
+const patientCols='id,mrn,full_name,date_of_birth,phone,doctor_id,nurse_id,archived,created_at';
+const appointmentCols='id,patient_id,doctor_id,starts_at,ends_at,reason,status,patients(full_name,mrn),staff(full_name)';
+const recordCols='id,patient_id,author_id,title,notes,amended_at,created_at';
+Deno.serve(async req=>{if(req.method==='OPTIONS')return new Response(null,{headers:cors});if(req.method!=='POST')return respond({error:'invalid'},405);
+try{
+  const raw=await req.text();if(raw.length>28000)return fail(400,'invalid');let b:Record<string,unknown>;try{b=JSON.parse(raw);if(!b||Array.isArray(b)||typeof b!=='object')throw Error();}catch{return fail(400,'invalid');}
+  const action=b.action;
+  if(action==='setup.status'||action==='setup.create'){
+    const secret=Deno.env.get('HIMILO_SETUP_CODE');
+    const row=take(await db.from('hospital_setup').select('claimed_at,completed_at').eq('singleton',true).single());
+    if(action==='setup.status')return respond({open:usableSetupSecret(secret)&&!row.claimed_at,completed:!!row.completed_at,locked:!!row.claimed_at&&!row.completed_at});
+    if(row.claimed_at)fail(409,'setup_closed');
+    if(!usableSetupSecret(secret))return fail(503,'setup_disabled');
+    const code=b.code;
+    if(typeof code!=='string'||code.length<1||code.length>256)return fail(400,'invalid');
+    if(!await constantEqual(code,secret))fail(403,'setup_code');
+    const {email,password,full_name}=credentials(b);
+    const claim=take(await db.from('hospital_setup').update({claimed_at:new Date().toISOString()}).eq('singleton',true).is('claimed_at',null).select('singleton').maybeSingle());
+    if(!claim)fail(409,'setup_closed');
+    // Never reopen a claim after an ambiguous Auth outcome; no second provisioning request is issued.
+    const created=await admin.auth.admin.createUser({email,password,email_confirm:true});
+    if(created.error||!created.data.user)fail(503,'setup_locked');
+    const done=await db.rpc('hospital_finish_setup',{uid:created.data.user.id,addr:email,display_name:full_name});
+    if(done.error||!done.data)fail(503,'setup_locked');
+    return respond({ok:true});
+  }
+  const token=req.headers.get('Authorization')?.match(/^Bearer (\S+)$/i)?.[1];
+  if(!token)return fail(401,'session');
+  const verified=await admin.auth.getUser(token);
+  const user=verified.data.user;
+  if(verified.error||!user||user.is_anonymous)return fail(401,'session');
+  let sid:string;try{const part=token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');sid=uuid(JSON.parse(atob(part)).session_id);}catch{return fail(401,'session');}
+  if(action==='logout'){take(await db.from('revoked_hospital_sessions').upsert({id:sid}));return respond({ok:true});}
+  if(!take(await db.rpc('hospital_session_valid',{sid,uid:user.id})))return fail(401,'session');
+  const me=take(await db.from('staff').select('id,email,full_name,role,active,blocked_permissions').eq('id',user.id).maybeSingle());
+  if(!me||!me.active)return fail(403,'staff_only');
+  const can=(p:string)=>permissions[me.role]?.includes(p)&&!me.blocked_permissions.includes(p);
+  const need=(p:string)=>{if(!can(p))fail(403,'forbidden');};
+  const audit=async(event:string,resource:string,ids:string[]=[])=>{take(await db.from('hospital_audit').insert({actor_id:me.id,event,resource,resource_ids:ids}));};
+  const col=me.role==='doctor'?'doctor_id':me.role==='nurse'?'nurse_id':null;
+  const patientScope=()=>{const q=db.from('patients').select(patientCols).eq('archived',false);return col?q.eq(col,me.id):q;};
+  const findPatient=async(id:string)=>{const p=take(await patientScope().eq('id',id).maybeSingle());if(!p)return fail(404,'missing');return p;};
+  const checkAssignee=async(id:string|null,role:string)=>{if(id&&!take(await db.from('staff').select('id').eq('id',id).eq('role',role).eq('active',true).maybeSingle()))fail(400,'assignee');};
+  const apptScope=()=>{const q=db.from('appointments').select(appointmentCols);return me.role==='doctor'?q.eq('doctor_id',me.id):q;};
+  const nurseScope=async()=>{if(me.role!=='nurse')return null;return me.id;};
+  const page=Number.isInteger(b.page)&&Number(b.page)>=0&&Number(b.page)<=100000?Number(b.page):0;
+  const search=typeof b.search==='string'?b.search.trim().slice(0,80).replace(/[%_*\\]/g,''):'';
+  if(action==='me')return respond({id:me.id,full_name:me.full_name,role:me.role,permissions:permissions[me.role].filter(p=>can(p))});
+  if(action==='directory'){
+    if(!can('appointments.write')&&!can('patients.assign'))fail(403,'forbidden');
+    const q=db.from('staff').select('id,full_name,role').eq('active',true).in('role',['doctor','nurse']).order('full_name').order('id');
+    return respond(take(await (search?q.ilike('full_name',`%${search}%`):q).range(page*20,page*20+20)));
+  }
+  if(action==='patients.list'){
+    need('patients.read');let q=patientScope();if(search)q=/^\d{1,14}$/.test(search)?q.eq('mrn',Number(search)):q.ilike('full_name',`%${search}%`);
+    const rows=take(await q.order('created_at',{ascending:false}).order('id').range(page*20,page*20+20));await audit('read','patients',rows.map((r:{id:string})=>r.id));return respond(rows);
+  }
+  if(action==='patients.save'||action==='patients.archive'){
+    need('patients.write');const id=b.id?uuid(b.id):null;if(id)await findPatient(id);
+    if(action==='patients.archive'){
+      need('patients.assign');if(!id)return fail(400,'invalid');
+      if(take(await db.from('appointments').select('id').eq('patient_id',id).in('status',['scheduled','checked_in']).limit(1)).length)fail(409,'cancel_first');
+      await audit('archive_requested','patients',[id]);take(await db.from('patients').update({archived:true}).eq('id',id).eq('archived',false).select('id').single());return respond({ok:true});
+    }
+    const date_of_birth=str(b.date_of_birth,10,10);if(!/^\d{4}-\d{2}-\d{2}$/.test(date_of_birth)||date_of_birth>'9999-12-31')fail(400,'invalid');
+    const phone=str(b.phone,7,24).replace(/[()\s-]/g,'');if(!/^\+?\d{7,15}$/.test(phone))fail(400,'phone');
+    const payload:{full_name:string;date_of_birth:string;phone:string;doctor_id?:string|null;nurse_id?:string|null}={full_name:str(b.full_name,2,120),date_of_birth,phone};
+    if(can('patients.assign')){payload.doctor_id=optId(b.doctor_id);payload.nurse_id=optId(b.nurse_id);await checkAssignee(payload.doctor_id,'doctor');await checkAssignee(payload.nurse_id,'nurse');}
+    const target=id??crypto.randomUUID();await audit(id?'update_requested':'create_requested','patients',[target]);
+    take(await (id?db.from('patients').update(payload).eq('id',id).eq('archived',false):db.from('patients').insert({id:target,...payload})).select('id').single());return respond({ok:true});
+  }
+  if(action==='appointments.list'){
+    need('appointments.read');let q=apptScope();const n=await nurseScope();if(n)q=db.from('appointments').select('id,patient_id,doctor_id,starts_at,ends_at,reason,status,patients!inner(full_name,mrn),staff(full_name)').eq('patients.nurse_id',n).eq('patients.archived',false);
+    if(b.today){const d=bounds();q=q.gte('starts_at',d.start).lt('starts_at',d.end);}
+    if(['scheduled','checked_in','completed','cancelled'].includes(String(b.status)))q=q.eq('status',b.status);
+    const rows=take(await q.order('starts_at',{ascending:!!b.today}).order('id').range(page*20,page*20+20));await audit('read','appointments',rows.map((r:{id:string})=>r.id));return respond(rows);
+  }
+  if(action==='appointments.save'){
+    need('appointments.write');const id=b.id?uuid(b.id):null;
+    const previous=id?take(await db.from('appointments').select('id,status').eq('id',id).maybeSingle()):null;if(id&&!previous)fail(404,'missing');
+    if(previous&&['completed','cancelled'].includes(previous.status))fail(409,'appointment_closed');
+    const status=b.status??'scheduled';if(!['scheduled','checked_in','completed','cancelled'].includes(String(status))||(!id&&status!=='scheduled'))fail(400,'invalid');
+    if(previous&&!(previous.status==='scheduled'?['scheduled','checked_in','cancelled']:['checked_in','completed','cancelled']).includes(String(status)))fail(409,'appointment_closed');
+    const target=id??crypto.randomUUID();
+    if(previous&&status==='cancelled'){
+      await audit('cancel_requested','appointments',[target]);take(await db.from('appointments').update({status}).eq('id',target).eq('status',previous.status).select('id').single());return respond({ok:true});
+    }
+    const patient_id=uuid(b.patient_id),doctor_id=uuid(b.doctor_id);await findPatient(patient_id);await checkAssignee(doctor_id,'doctor');
+    const start=Date.parse(str(b.starts_at,20,30)),end=Date.parse(str(b.ends_at,20,30));if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start||end-start>8*3600000||(!id&&start<Date.now()))fail(400,'time');
+    const payload={patient_id,doctor_id,starts_at:new Date(start).toISOString(),ends_at:new Date(end).toISOString(),reason:str(b.reason,2,200),status};
+    await audit(id?'update_requested':'create_requested','appointments',[target]);
+    take(await (previous?db.from('appointments').update(payload).eq('id',target).eq('status',previous.status):db.from('appointments').insert({id:target,...payload})).select('id').single());return respond({ok:true});
+  }
+  if(action==='records.list'||action==='records.save'||action==='records.void'){
+    need(action==='records.list'?'records.read':'records.write');const patient=await findPatient(uuid(b.patient_id));
+    if(action==='records.list'){
+      const rows=take(await db.from('patient_records').select(recordCols).eq('patient_id',patient.id).eq('voided',false).order('created_at',{ascending:false}).order('id').range(page*20,page*20+20));await audit('read','patient_records',rows.map((r:{id:string})=>r.id));return respond(rows);
+    }
+    const do_void=action==='records.void';const title=do_void?'':str(b.title,2,120),notes=do_void?'':str(b.notes,2,10000);
+    if(b.id){const rid=uuid(b.id);const match=take(await db.from('patient_records').select('id').eq('id',rid).eq('patient_id',patient.id).eq('author_id',me.id).maybeSingle());if(!match)fail(404,'missing');if(!take(await db.rpc('hospital_record_change',{rid,actor:me.id,new_title:title,new_notes:notes,do_void})))fail(409,'missing');}
+    else {if(do_void)fail(400,'invalid');const id=crypto.randomUUID();await audit('create_requested','patient_records',[id]);take(await db.from('patient_records').insert({id,patient_id:patient.id,author_id:me.id,title,notes}));}
+    return respond({ok:true});
+  }
+  if(action==='staff.list'||action==='staff.save'||action==='staff.audit'){
+    need('staff');
+    if(action==='staff.audit')return respond(take(await db.from('hospital_audit').select('id,actor_id,event,resource,resource_ids,created_at').order('id',{ascending:false}).range(page*20,page*20+20)));
+    if(action==='staff.list'){let q=db.from('staff').select('id,email,full_name,role,active,blocked_permissions');if(search)q=q.ilike('full_name',`%${search}%`);const rows=take(await q.order('full_name').order('id').range(page*20,page*20+20));await audit('read','staff',rows.map((r:{id:string})=>r.id));return respond(rows);}
+    const role=str(b.role,2,30);if(!Object.hasOwn(permissions,role)||role==='super_admin')fail(400,'invalid');
+    const full_name=str(b.full_name,2,120);const blocked_permissions=Array.isArray(b.blocked_permissions)?[...new Set(b.blocked_permissions.filter(p=>typeof p==='string'&&permissions[role].includes(p)))]:[];
+    if(b.id){const id=uuid(b.id);const target=take(await db.from('staff').select('id,role').eq('id',id).maybeSingle());if(!target||target.role==='super_admin')fail(403,'forbidden');if(typeof b.active!=='boolean')fail(400,'invalid');
+      await audit('update_requested','staff',[id]);take(await db.from('staff').update({role,full_name,active:b.active,blocked_permissions}).eq('id',id).neq('role','super_admin').select('id').single());return respond({ok:true});
+    }
+    const {email,password}=credentials(b);await audit('create_requested','staff');const u=await admin.auth.admin.createUser({email,password,email_confirm:true});
+    if(u.error||!u.data.user)fail(u.error?.status===422?409:503,u.error?.status===422?'duplicate':'unavailable');
+    const inserted=await db.from('staff').insert({id:u.data.user.id,email,full_name,role,blocked_permissions});
+    if(inserted.error){await admin.auth.admin.deleteUser(u.data.user.id);take(inserted);}
+    await audit('create','staff',[u.data.user.id]);return respond({ok:true});
+  }
+  if(action==='dashboard'){
+    const d=bounds();let recent=[],appointments=[],patients=null,doctors=null,beds=null,revenue=null,todayCount=null,analytics=null;
+    const count=async(q:PromiseLike<{count:number|null;error:{code?:string}|null}>)=>{const r=await q;if(r.error||r.count===null)fail(503,'unavailable');return r.count;};
+    if(can('patients.read')){
+      recent=take(await patientScope().order('created_at',{ascending:false}).limit(5));
+      const base=()=>{const q=db.from('patients').select('id',{count:'exact',head:true}).eq('archived',false);return col?q.eq(col,me.id):q;};
+      patients=await count(base());const end=Date.parse(d.end);
+      analytics=await Promise.all(Array.from({length:7},async(_,i)=>{const e=end-(6-i)*86400000;const day=new Date(e-86400000);return {date:new Date(day.getTime()+3*3600000).toISOString().slice(0,10),count:await count(base().gte('created_at',day.toISOString()).lt('created_at',e.toISOString()))};}).map((p)=>p));
+      await audit('dashboard_read','patients',recent.map((r:{id:string})=>r.id));
+    }
+    if(can('operations')){
+      doctors=await count(db.from('staff').select('id',{count:'exact',head:true}).eq('role','doctor').eq('active',true));
+      beds=await count(db.from('hospital_beds').select('id',{count:'exact',head:true}).eq('available',true));
+    }
+    if(can('appointments.read')){
+      const n=await nurseScope();const q=n?db.from('appointments').select('id,starts_at,status,patients!inner(full_name,mrn),staff(full_name)',{count:'exact'}).eq('patients.nurse_id',n).eq('patients.archived',false):me.role==='doctor'?db.from('appointments').select('id,starts_at,status,patients(full_name,mrn),staff(full_name)',{count:'exact'}).eq('doctor_id',me.id):db.from('appointments').select('id,starts_at,status,patients(full_name,mrn),staff(full_name)',{count:'exact'});
+      const result=await q.gte('starts_at',d.start).lt('starts_at',d.end).neq('status','cancelled').order('starts_at').limit(6);appointments=take(result);todayCount=result.count;await audit('dashboard_read','appointments',appointments.map((r:{id:string})=>r.id));
+    }
+    if(can('finance')){
+      const month=d.end.slice(0,7);const start=new Date(`${month}-01T00:00:00+03:00`);revenue=0;for(let offset=0;;offset+=500){const rows=take(await db.from('revenue_entries').select('amount').gte('received_at',start.toISOString()).lt('received_at',d.end).order('id').range(offset,offset+499));revenue+=rows.reduce((sum:number,r:{amount:number})=>sum+Math.round(Number(r.amount)*100),0);if(rows.length<500)break;}revenue/=100;await audit('dashboard_read','revenue_entries');
+    }
+    const notifications=take(await db.from('hospital_notifications').select('id,title,created_at').or(`target_role.is.null,target_role.eq.${me.role}`).order('created_at',{ascending:false}).limit(5));
+    return respond({patients,doctors,beds,revenue,todayCount,analytics,recent,appointments,notifications});
+  }
+  return fail(404,'missing');
+}catch(e){if(e instanceof Failure)return respond({error:e.key},e.status);return respond({error:'unavailable'},503);}
+});
