@@ -8,7 +8,7 @@ import { useEffect } from 'react';
 import { requireOptionalNativeModule } from 'expo';
 import * as DevClient from 'expo-dev-client';
 import { HeroUINativeProvider } from 'heroui-native';
-import { Uniwind, useUniwind } from 'uniwind';
+import { useUniwind } from 'uniwind';
 import {
   DarkTheme,
   DefaultTheme,
@@ -21,8 +21,6 @@ import {
 
 import { patchExpoGoAssetUrls } from '@/lib/expoGoAssets';
 import { registerColorTokens } from '@/lib/registerColorTokens';
-import { initPostHog } from '@/lib/posthog';
-import { registerServiceWorker } from '@/lib/registerServiceWorker';
 import { reportErrorToParent } from '@/lib/reportPreviewError';
 import { InstallPrompt } from '@/components/InstallPrompt';
 
@@ -45,9 +43,6 @@ export { ErrorBoundary };
 // Before any screen renders an Image or loads a font.
 patchExpoGoAssetUrls();
 registerColorTokens();
-
-// Starter is light-only by default. Remove this when implementing requested dark mode.
-Uniwind.setTheme('light');
 
 void SplashScreen.preventAutoHideAsync();
 
@@ -88,16 +83,6 @@ export default function RootLayout() {
       return () => clearTimeout(timer);
     }
     return undefined;
-  }, []);
-
-  useEffect(() => {
-    if (Platform.OS === 'web') {
-      initPostHog();
-    }
-  }, []);
-
-  useEffect(() => {
-    registerServiceWorker();
   }, []);
 
   useEffect(() => {

@@ -39,6 +39,29 @@
 
 @source './node_modules/heroui-native/lib';
 
+@layer theme {
+  :root {
+    @variant light {
+      --background: oklch(0.972 0.008 158);
+      --foreground: oklch(0.21 0.02 168);
+      --surface: oklch(1 0 0);
+      --muted: oklch(0.44 0.028 164);
+      --border: oklch(0.9 0.02 159);
+      --accent: oklch(0.48 0.12 162);
+      --accent-foreground: oklch(1 0 0);
+    }
+    @variant dark {
+      --background: oklch(0.2 0.02 167);
+      --foreground: oklch(0.96 0.014 157);
+      --surface: oklch(0.255 0.029 165);
+      --muted: oklch(0.76 0.035 160);
+      --border: oklch(0.38 0.036 164);
+      --accent: oklch(0.75 0.15 163);
+      --accent-foreground: oklch(0.18 0.02 166);
+    }
+  }
+}
+
 /* Calculated HeroUI color tokens are registered for web in lib/registerColorTokens.ts. */
 
 /* Web only: Apple's system font where it exists, then Inter. Native keeps the platform font. */
