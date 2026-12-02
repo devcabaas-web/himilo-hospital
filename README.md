@@ -8,7 +8,7 @@ HIMILO GLOBAL TECH · Private source and deployment handoff.
 
 The Expo Router client contains the Dashboard, Patients, Appointments, Patient Records, and Staff Access screens. Staff sign in through managed Auth. Android stores the session using SecureStore; web uses in-memory storage. The `himilo` gateway validates inputs and sessions, enforces staff roles, and performs authorized PostgreSQL operations. `hospital-delete-account` handles account deletion separately. Normal clients do not access hospital tables directly. The retained `himilo-setup-readiness` endpoint returns HTTP 404 after the platform JWT check.
 
-Use a private clone, Node 22, and npm 10.9.0. Provision and verify an isolated backend as described in section 6 before starting the app. Never point development or tests at production.
+Use a private clone, Node 22.13 or newer on the Node 22 line, and npm 10.9.0. Provision and verify an isolated backend as described in section 6 before starting the app. Never point development or tests at production.
 
 ```sh
 npm ci
@@ -241,7 +241,7 @@ git ls-tree -r --full-tree HEAD > ../himilo-file-tree.txt
 npm ci
 ```
 
-The local commit hash must match the hash printed for the synced remote branch. Retain the hash, branch, and file list. Check for `app/`, `components/`, `lib/`, `app.config.ts`, `package.json`, `package-lock.json`, `patches/`, `assets/himilo-campus.png`, and `public/icons/`. Use the repository's Node requirement (`>=20.19.4`) and npm version (`10.9.0`). `npm ci` installs the locked dependencies and applies the checked-in patch; do not archive `node_modules` as source. Verify a fresh clone, not just the existing workspace. For a separate Git backup of all cloned refs, use `git clone --mirror "$GIT_URL" himilo-hospital.git` and verify that mirror with `git -C himilo-hospital.git fsck --full`.
+The local commit hash must match the hash printed for the synced remote branch. Retain the hash, branch, and file list. Check for `app/`, `components/`, `lib/`, `app.config.ts`, `package.json`, `package-lock.json`, `patches/`, `assets/himilo-campus.png`, and `public/icons/`. Use Node 22.13 or newer on the Node 22 line (as in CI) and npm `10.9.0`. `npm ci` installs the locked dependencies and applies the checked-in patch; do not archive `node_modules` as source. Verify a fresh clone, not just the existing workspace. For a separate Git backup of all cloned refs, use `git clone --mirror "$GIT_URL" himilo-hospital.git` and verify that mirror with `git -C himilo-hospital.git fsck --full`.
 
 ### 2. Retrieve deployed server source
 

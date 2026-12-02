@@ -67,6 +67,19 @@ jobs:
           npm install --global npm@10.9.0
           npm ci
           npm run lint
+          npm run lint:css
+
+      - name: Check resolved Android release configuration
+        run: |
+          npm run expo-check
+          env -u EXPO_PLATFORM npx --no-install expo config --type public --json | node -e '
+            const config = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            if (config.android?.package !== process.env.BILT_ANDROID_PACKAGE ||
+                config.version !== process.env.BILT_APP_VERSION) {
+              console.error("Expo did not resolve the expected staging package and version.");
+              process.exit(1);
+            }
+          '
 
       - name: Generate native project and build unsigned release
         env:
