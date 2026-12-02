@@ -157,6 +157,31 @@ Read more:
 
 </div>
 
+## HIMILO HOSPITAL: Android release handoff
+
+The installable Android deliverable is a signed `.apk`, not a `.aab`, web preview, or Expo Go session. This repository does not contain a verified APK.
+
+1. In Bilt, open **Settings → Publish → Play Store**. Keep the existing package name and signing identity for updates. For a first release, save a package name and configure an Android upload key you can back up securely.
+2. Open **Build → Android**, turn off **Publish to Google Play when the build finishes**, and select **Build Android AAB**. After it succeeds, download the **Play Store package** from **Recent builds**. See [Bilt's Android build guide](https://bilt.me/docs/guides/publish-to-google-play#build-an-aab-without-google-play).
+3. On a trusted workstation with Java, Android SDK Platform Tools and Build Tools, use [Android's bundletool](https://developer.android.com/tools/bundletool) and a release keystore you control. Match the signer of the previous APK for sideloaded updates; if Google Play signs the installed version with a different key, use a Play testing track to update that installation. Enter signing passwords at the prompt (or use securely stored password files as described in the bundletool guide). Never commit the keystore or passwords.
+
+   ```sh
+   java -jar /path/to/bundletool.jar build-apks \
+     --bundle=himilo-hospital.aab \
+     --output=himilo-hospital.apks \
+     --mode=universal \
+     --ks=/path/to/himilo-release.jks \
+     --ks-key-alias=himilo-release &&
+   unzip -p himilo-hospital.apks universal.apk > himilo-hospital.apk &&
+   apksigner verify --verbose --print-certs himilo-hospital.apk &&
+   adb install himilo-hospital.apk
+   ```
+
+4. On an Android 14 device, test a fresh install, launch without Expo Go or a development server, staff sign-in and role access, session behavior after closing and reopening the app, and logout. On this backend, first-time setup should no longer be offered because the Super Admin already exists. Test first-time setup separately on a fresh test backend; do not reset the live one. Use authorized test accounts and no real patient data in smoke tests.
+5. Record the tested Android version, device, build version, and signing certificate fingerprint before distributing the APK. Export the app source via [Settings → GitHub → Repository](https://bilt.me/docs/features/code-export#how-to-export); the app export alone is not a backup of the live backend or its data.
+
+The Android client uses only `EXPO_PUBLIC_BILT_URL` and `EXPO_PUBLIC_BILT_ANON_KEY` to reach the backend. Keep `HIMILO_SETUP_CODE` and service credentials on the server; never pass them to the APK build.
+
 ## Dependency patches
 
 HeroUI Native is pinned because its web dialog defaults and Switch thumb positioning are
