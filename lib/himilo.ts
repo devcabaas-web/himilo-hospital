@@ -64,6 +64,9 @@ const messages: Record<string, string> = {
   conflict: 'This doctor already has an appointment at that time.',
   forbidden: 'Your role does not allow this action.',
   staff_only: 'This account does not have active staff access.',
+  delete_protected: 'The Super Admin account cannot be deleted here.',
+  delete_retry:
+    'Your staff access was removed, but sign-in deletion could not be confirmed. Try again.',
   session: 'Your session has expired. Sign in again.',
   missing: 'This item is not available.',
   phone: 'Enter a phone number with 7 to 15 digits.',
@@ -83,7 +86,24 @@ export class HospitalError extends Error {
   }
 }
 export async function api<T>(action: string, body: Record<string, unknown> = {}) {
-  const { data, error } = await bilt.functions.invoke<T>('himilo', { body: { ...body, action } });
+  return invokeHospital<T>('himilo', { ...body, action });
+}
+
+export async function deleteHospitalAccount() {
+  const result = await invokeHospital<{ ok: boolean }>('hospital-delete-account', {
+    confirm: true,
+  });
+  if (!result.ok) throw new HospitalError('unavailable');
+  const { error } = await bilt.auth.signOut({ scope: 'local' });
+  if (error)
+    throw new Error('Your account was deleted. Close and reopen the app to finish signing out.');
+}
+
+async function invokeHospital<T>(
+  name: 'himilo' | 'hospital-delete-account',
+  body: Record<string, unknown>,
+) {
+  const { data, error } = await bilt.functions.invoke<T>(name, { body });
   if (error) {
     let code = 'unavailable';
     if (error instanceof FunctionsHttpError) {

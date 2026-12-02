@@ -330,6 +330,7 @@ declare module '@biltme/backend' {
             active: boolean
             blocked_permissions: string[]
             created_at: string
+            account_deletion_started_at: string | null
           }
           Insert: {
             id: string
@@ -339,6 +340,7 @@ declare module '@biltme/backend' {
             active?: boolean
             blocked_permissions?: string[]
             created_at?: string
+            account_deletion_started_at?: string | null
           }
           Update: {
             id?: string
@@ -348,6 +350,7 @@ declare module '@biltme/backend' {
             active?: boolean
             blocked_permissions?: string[]
             created_at?: string
+            account_deletion_started_at?: string | null
           }
           Relationships: []
         }

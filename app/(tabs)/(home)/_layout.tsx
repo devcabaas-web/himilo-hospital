@@ -16,6 +16,7 @@ import {
 import { Uniwind, useUniwind } from 'uniwind';
 import { Screen } from '@/components/ui/Screen';
 import { HospitalLogin } from '@/components/HospitalLogin';
+import { HospitalAccountSettings } from '@/components/HospitalAccountSettings';
 import { Action, Problem, selectFeedback, Skeleton, useAction } from '@/components/HospitalUI';
 import { HospitalSession, useHospital } from '@/lib/hospitalSession';
 import { roles } from '@/lib/himilo';
@@ -95,7 +96,10 @@ function Workspace() {
     return (
       <Screen>
         <View className="mx-auto w-full max-w-[480px] gap-4 p-6">
-          <Text className="text-foreground text-2xl font-bold">Staff access</Text>
+          <View className="flex-row items-center justify-between gap-2">
+            <Text className="text-foreground text-2xl font-bold">Staff access</Text>
+            <HospitalAccountSettings key={session.user.id} offline={offline} />
+          </View>
           <Problem error={error} retry={refresh} />
           <Problem error={op.error} />
           <Action disabled={offline} busy={op.busy} onPress={exit}>
@@ -182,6 +186,7 @@ function Workspace() {
             >
               <ThemeIcon size={19} color={foreground} />
             </Button>
+            <HospitalAccountSettings key={session.user.id} role={profile.role} offline={offline} />
             <Button
               variant="ghost"
               size="sm"
