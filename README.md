@@ -232,11 +232,11 @@ The reconstructed [`public-baseline.sql`](backend/schema/public-baseline.sql) is
 
 All three entries visible in the applied project migration ledger were recovered in ID order on 2026-12-02. The checksums below are the database's MD5 of the stored UTF-8 SQL; they are for detecting copy differences, not signatures. Managed Auth has its own platform ledger, which is not part of the application migration chain.
 
-| ID | Applied at (UTC) | Recovered file | Ledger MD5 |
-| -- | -- | -- | -- |
-| 1 | 2026-12-02 12:28:25.310756 | [`0001-hospital-schema.sql`](backend/migrations/0001-hospital-schema.sql) | `22cc116385b77c757fdcdd43f3b94fd1` |
-| 2 | 2026-12-02 12:28:35.966813 | [`0002-hospital-routines.sql`](backend/migrations/0002-hospital-routines.sql) | `14abf1ebd1a6e6a47e881d63000b186d` |
-| 3 | 2026-12-02 13:33:48.754482 | [`0003-staff-account-deletion.sql`](backend/migrations/0003-staff-account-deletion.sql) | `0bc1d78f7234dfcf7c8c6561c7a1d1e6` |
+| ID  | Applied at (UTC)           | Recovered file                                                                          | Ledger MD5                         |
+| --- | -------------------------- | --------------------------------------------------------------------------------------- | ---------------------------------- |
+| 1   | 2026-12-02 12:28:25.310756 | [`0001-hospital-schema.sql`](backend/migrations/0001-hospital-schema.sql)               | `22cc116385b77c757fdcdd43f3b94fd1` |
+| 2   | 2026-12-02 12:28:35.966813 | [`0002-hospital-routines.sql`](backend/migrations/0002-hospital-routines.sql)           | `14abf1ebd1a6e6a47e881d63000b186d` |
+| 3   | 2026-12-02 13:33:48.754482 | [`0003-staff-account-deletion.sql`](backend/migrations/0003-staff-account-deletion.sql) | `0bc1d78f7234dfcf7c8c6561c7a1d1e6` |
 
 Compare the files against the ledger with `md5sum backend/migrations/*.sql` (`md5` on macOS), using LF line endings. File checksum comparison in a synced clone is pending. Migration 1 inserts a single empty setup row; migration 2 defines runtime routines but does not call them; migration 3 adds the deletion marker and its check constraint. None of the recovered files contains live patient or staff rows, passwords, or secret values. This records all entries visible in the project ledger, not proof that the ledger captures out-of-band changes or managed platform history.
 
@@ -296,5 +296,58 @@ Verified comparison points:
    - **Hospital workflows:** dashboard, patient create/edit/archive with an appointment, appointment create/status transitions and overlap rejection, and record create/amend/void. Use synthetic roles to verify allowed and denied actions, assignment scoping, staff permissions and audit/revision entries. Verify an unauthorized staff change is denied and the synthetic Super Admin cannot self-delete.
    - **Account deletion:** only for disposable staging staff. Verify sign-in fails after deletion, the staff reference is retained without personal details, and hospital records remain intact.
    - **Android:** verify the staging APK signature, install it on Android 14, and repeat the smoke tests outside Expo Go. Record the staging origin used by the installed app and confirm no requests went to production.
+
+### 7. Download the verified source snapshot
+
+After the private clone passes section 5, archive the verified commit rather than zipping a working directory. This includes only tracked source, not local files, Git history, or any of the missing managed platform artifacts. Review the tree and scan the commit and history for secrets before sharing access; a private repository is not a secret vault.
+
+```sh
+commit=$(git rev-parse HEAD)
+archive="himilo-hospital-source-${commit}.zip"
+git archive --format=zip --prefix=himilo-hospital/ --output="../$archive" "$commit"
+(cd .. && sha256sum "$archive" > "$archive.sha256" && sha256sum -c "$archive.sha256")
+```
+
+Record the commit and checksum with the download. Share the archive through an access-controlled channel, or download the verified commit's source ZIP while signed in to the private GitHub repository. No verified ZIP has been produced in this workspace.
+
+### 8. Build and download the signed staging APK
+
+[Android staging workflow](.github/workflows/android-staging-apk.yml) runs manually from the default branch of a private repository. Configure and run it only in the **separate private staging repository**. Create a GitHub Actions environment named `android-staging`; restrict deployment to the default branch and require reviewer approval if available. Use a new staging-only signing key, not the Bilt upload key or any production signing key. Keep a secure backup of the staging key for staging updates.
+
+| Environment variables                                  | Value                                                                                                                          |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `STAGING_BILT_URL`                                     | Verified staging Bilt Cloud HTTPS origin.                                                                                      |
+| `PRODUCTION_BILT_ORIGIN`, `PRODUCTION_ANDROID_PACKAGE` | Actual, non-secret production identifiers for the inequality checks. The workflow makes no requests to this production origin. |
+| `STAGING_APP_VERSION`                                  | Staging version, such as `1.0.0`. The build uses the workflow run number as version code.                                      |
+| `STAGING_ANDROID_CERT_SHA256`                          | SHA-256 fingerprint independently read from your staging signing certificate.                                                  |
+
+| Environment secrets                                                                              | Value                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `STAGING_BILT_ANON_KEY`                                                                          | Staging public anonymous JWT only. Verify it came from the staging project; the role check cannot establish which project issued it. The public key is bundled in the APK. |
+| `STAGING_ANDROID_KEYSTORE_BASE64`                                                                | Base64-encoded staging keystore. Base64 is not encryption; enter it only in GitHub's secret field.                                                                         |
+| `STAGING_ANDROID_KEYSTORE_PASSWORD`, `STAGING_ANDROID_KEY_ALIAS`, `STAGING_ANDROID_KEY_PASSWORD` | Staging signing credentials.                                                                                                                                               |
+
+After the staging restore, select **Actions → HIMILO signed staging APK → Run workflow** on the staging default branch. A successful run provides a downloadable artifact named `himilo-hospital-staging-<run-id>-<attempt>` for 14 days. It contains `himilo-hospital-staging.apk`, `SHA256SUMS`, `signature.txt`, and `build.txt`. The workflow checks the expected certificate, Android 14 signature validity, package/version, minimum SDK, alignment, and non-debuggable release status before upload. It does not upload to Google Play.
+
+On a trusted device or emulator, confirm Android 14 (`adb shell getprop ro.build.version.sdk` must return `34`), verify the checksum and signature, and run the acceptance tests in section 6:
+
+```sh
+sha256sum -c SHA256SUMS
+apksigner verify --min-sdk-version 34 --max-sdk-version 34 --verbose --print-certs himilo-hospital-staging.apk
+adb install himilo-hospital-staging.apk
+```
+
+Compare the certificate fingerprint with the one you configured. Record the workflow run, commit, APK checksum, signer, installation result, and synthetic smoke-test results before marking the APK verified. The workflow has not run, and no APK has been generated or installed.
+
+### 9. Current handoff status
+
+| Area                                       | Status                                                                                                                                                                                                                           |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Workspace source and Android configuration | Present: Expo source, configuration, assets, dependency lockfile and patch, and manual staging CI. Private GitHub tree parity, clean-clone build and source ZIP are unverified.                                                  |
+| Functions                                  | All three deployed sources and JWT settings inventoried; snapshots text-reviewed. Byte comparison and staged execution pending.                                                                                                  |
+| PostgreSQL and RLS                         | All three visible application migrations recovered. Live catalog audited read-only; reconstructed baseline is not an authoritative dump. Byte checks, any history outside the visible ledger, and restoration remain unverified. |
+| Authentication                             | App and gateway source present; visible platform settings recorded. Complete managed Auth settings and portability prerequisites are outstanding. Production users and secrets are intentionally excluded.                       |
+| Isolated staging                           | Blocked until a separate private clone is imported and a fresh backend is enabled. No restore, synthetic users, or workflow tests have run.                                                                                      |
+| Signed Android APK                         | Workflow prepared, not executed. No downloadable APK or Android 14 device verification yet.                                                                                                                                      |
 
 The export remains open until the GitHub tree, remaining platform artifacts, and isolated staging restore are all verified. A working production client or a local lint run is not evidence of a successful restore.

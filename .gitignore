@@ -29,8 +29,11 @@ yarn-error.*
 .DS_Store
 *.pem
 
-# local env files
-.env*.local
+# local env files and Android signing material
+.env
+.env.*
+!.env.example
+*.keystore
 
 # typescript
 *.tsbuildinfo
