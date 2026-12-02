@@ -1,6 +1,37 @@
-# Welcome to your Bilt project
+# HIMILO HOSPITAL
 
-[![Built with Bilt](https://img.shields.io/endpoint?url=https%3A%2F%2Fapp.bilt.me%2Fapi%2Fbadge)](https://bilt.me)
+HIMILO GLOBAL TECH · Private source and deployment handoff.
+
+**GitHub sync is not verified.** The [source and deployment runbook](#himilo-hospital-source-and-deployment-export) covers the export, staging restore, authentication, Android signing, and testing. The current workspace does not establish what is on the private GitHub branch.
+
+## Architecture and local setup
+
+The Expo Router client contains the Dashboard, Patients, Appointments, Patient Records, and Staff Access screens. Staff sign in through managed Auth. Android stores the session using SecureStore; web uses in-memory storage. The `himilo` gateway validates inputs and sessions, enforces staff roles, and performs authorized PostgreSQL operations. `hospital-delete-account` handles account deletion separately. Normal clients do not access hospital tables directly. The retained `himilo-setup-readiness` endpoint returns HTTP 404 after the platform JWT check.
+
+Use a private clone, Node 22, and npm 10.9.0. Provision and verify an isolated backend as described in section 6 before starting the app. Never point development or tests at production.
+
+```sh
+npm ci
+cp .env.example .env.local
+# Enter only the public backend URL and anonymous client key from verified staging.
+npm run lint
+npx expo start --web
+```
+
+With the Android SDK and Java configured, `npm run android` installs an Android development build from a disposable clone. This is not a release artifact. The signed staging release uses Expo prebuild and Gradle in GitHub Actions (section 8); it does not require EAS.
+
+| Path                                                                                                                                                          | Workspace contents                                                                                   |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `app/`, `components/`, `lib/`, `hooks/`                                                                                                                       | Screens, navigation, UI, Auth/session, API calls, generated database types, and native/web utilities |
+| `assets/`, `public/`, `global.css`                                                                                                                            | Campus image, icons, PWA assets, typography, and styles                                              |
+| `backend/functions/`                                                                                                                                          | Three Deno function source snapshots                                                                 |
+| `backend/migrations/`, `backend/schema/`                                                                                                                      | Recovered SQL chain and reconstructed schema reference                                               |
+| `.github/workflows/android-staging-apk.yml`                                                                                                                   | Manual staging APK build, signing, verification, and artifact upload                                 |
+| `.env.example`, `.gitignore`                                                                                                                                  | Blank client configuration template and exclusions for local credentials and generated files         |
+| `app.config.ts`, `package.json`, `package-lock.json`, `patches/`                                                                                              | Expo and Android configuration, locked dependencies, and dependency patch                            |
+| `metro.config.cjs`, `tsconfig.json`, `workbox-config.js`, `global.d.ts`, `uniwind-types.d.ts`, `.oxlintrc.json`, `.oxfmtrc.json`, `scripts/`, `eslint-rules/` | Bundling, PWA, TypeScript, styling types, and code checks                                            |
+
+Use section 1 to record the complete tracked file inventory from the confirmed remote commit. The table above is not proof of synchronization.
 
 ## Project info
 
@@ -206,7 +237,7 @@ git clone --branch "$SYNC_BRANCH" "$GIT_URL" himilo-hospital
 cd himilo-hospital
 git rev-parse HEAD
 git ls-remote origin "refs/heads/$SYNC_BRANCH"
-git ls-files
+git ls-tree -r --full-tree HEAD > ../himilo-file-tree.txt
 npm ci
 ```
 
@@ -312,7 +343,15 @@ Record the commit and checksum with the download. Share the archive through an a
 
 ### 8. Build and download the signed staging APK
 
-[Android staging workflow](.github/workflows/android-staging-apk.yml) runs manually from the default branch of a private repository. Configure and run it only in the **separate private staging repository**. Create a GitHub Actions environment named `android-staging`; restrict deployment to the default branch and require reviewer approval if available. Use a new staging-only signing key, not the Bilt upload key or any production signing key. Keep a secure backup of the staging key for staging updates.
+[Android staging workflow](.github/workflows/android-staging-apk.yml) runs manually from the default branch of a private repository. Configure and run it only in the **separate private staging repository**. Create a GitHub Actions environment named `android-staging`; restrict deployment to the default branch and require reviewer approval if available. Use a new staging-only signing key, not the Bilt upload key or any production signing key. Keep a secure backup of the staging key for staging updates. On a trusted workstation, generate a staging-only key outside the clone. Enter passwords only at the prompts, then record the SHA-256 fingerprint from `keytool -list` without copying the keystore or passwords into Git:
+
+```sh
+keytool -genkeypair -storetype JKS -keystore /secure/path/himilo-staging.jks \
+  -alias himilo-staging -keyalg RSA -keysize 3072 -validity 10000
+keytool -list -v -keystore /secure/path/himilo-staging.jks -alias himilo-staging
+```
+
+Base64-encode the keystore locally and put the encoded value directly into the GitHub environment secret below. Do not put it in a tracked file, workflow log, or chat.
 
 | Environment variables                                  | Value                                                                                                                          |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
