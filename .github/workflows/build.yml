@@ -1,0 +1,11 @@
+name: HIMILO signed staging APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    uses: ./.github/workflows/android-staging-apk.yml
